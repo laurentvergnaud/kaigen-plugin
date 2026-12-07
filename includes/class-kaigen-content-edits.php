@@ -23,9 +23,12 @@ class Kaigen_Content_Edits {
     private const INLINE = array('span', 'strong', 'em', 'b', 'i', 'u', 's', 'sup', 'sub', 'mark', 'small', 'abbr', 'del', 'ins', 'time', 'bdi', 'bdo');
     // The void tags the words may cross: they render no text and need no closing.
     private const INLINE_VOID = array('br', 'wbr');
+    // Since 1.16.0, the tags a paragraph without tags runs through: the inline formatting, a link, an image.
+    private const RUN = array('a', 'img');
 
     /**
-     * Places each link on its words, in the paragraph or list item whose text holds its sentence.
+     * Places each link on its words, in the paragraph or list item whose text holds its sentence; since 1.16.0
+     * also in a paragraph the classic editor writes without tags (WordPress adds them on display).
      * All or nothing: a link that cannot be placed refuses the whole edit, naming it.
      */
     public static function apply_links($content, $links) {
@@ -166,51 +169,127 @@ class Kaigen_Content_Edits {
     }
 
     private static function place_link($content, $text, $sentence, $href) {
-        $tokens = self::tokens($content);
+        $tokens = self::paragraph_tokens($content);
         $pattern = self::words_pattern($text);
         $wanted = self::comparable($sentence);
-        $container_depth = 0;
-        $block_start = null;
-        $count = count($tokens);
-        for ($index = 0; $index < $count; $index++) {
-            $token = $tokens[$index];
-            if (!self::is_tag($token)) {
-                continue;
-            }
-            $info = self::tag_info($token);
-            if (!$info || in_array($info['name'], self::VOID, true) || $info['self_closing']) {
-                continue;
-            }
-            if (!in_array($info['name'], self::CONTAINERS, true)) {
-                continue;
-            }
-            if (!$info['closing']) {
-                if ($container_depth === 0) {
-                    $block_start = $index;
-                }
-                $container_depth++;
-                continue;
-            }
-            $container_depth = max(0, $container_depth - 1);
-            if ($container_depth !== 0 || $block_start === null) {
-                continue;
-            }
+        foreach (self::text_blocks($tokens) as $block) {
             // A whole paragraph or list item: does its text hold the sentence?
             $block_text = '';
-            for ($cursor = $block_start; $cursor <= $index; $cursor++) {
+            for ($cursor = $block[0]; $cursor <= $block[1]; $cursor++) {
                 if (!self::is_tag($tokens[$cursor])) {
                     $block_text .= $tokens[$cursor];
                 }
             }
             if (strpos(self::comparable($block_text), $wanted) !== false) {
-                $placed = self::link_in_block($tokens, $block_start, $index, $pattern, $href);
+                $placed = self::link_in_block($tokens, $block[0], $block[1], $pattern, $href);
                 if ($placed !== null) {
                     return $placed;
                 }
             }
-            $block_start = null;
         }
         return null;
+    }
+
+    // The content's tokens, each text also cut at its blank lines, the separator a token of its own: the
+    // content is written back byte for byte, and a paragraph without tags ends where WordPress ends it.
+    private static function paragraph_tokens($content) {
+        $tokens = array();
+        foreach (self::tokens($content) as $token) {
+            if (self::is_tag($token)) {
+                $tokens[] = $token;
+                continue;
+            }
+            foreach (preg_split('/(\R[ \t]*\R\s*)/', $token, -1, PREG_SPLIT_DELIM_CAPTURE) as $piece) {
+                $tokens[] = $piece;
+            }
+        }
+        return $tokens;
+    }
+
+    private static function is_blank_line($token) {
+        return trim($token) === '' && preg_match('/\R[ \t]*\R/', $token) === 1;
+    }
+
+    /**
+     * The blocks a link may be placed in, as ranges of tokens, in the order they end: each outermost paragraph or
+     * list item, tags included; since 1.16.0 each paragraph without tags of the content's first level (the classic
+     * editor's, which `wpautop` wraps on display), a run of texts and of the tags in INLINE, INLINE_VOID and RUN,
+     * ended by any other tag, a comment or a blank line. A text inside another element (a div, a table, a quote) is
+     * never one: WordPress may wrap it on display, the content does not say so.
+     */
+    private static function text_blocks($tokens) {
+        $blocks = array();
+        $container_depth = 0;
+        $block_start = null;
+        $depth = 0;
+        $run_start = null;
+        $run_end = null;
+        $run_text = false;
+        $end_run = function () use (&$blocks, &$run_start, &$run_end, &$run_text) {
+            if ($run_start !== null && $run_text) {
+                $blocks[] = array($run_start, $run_end);
+            }
+            $run_start = null;
+            $run_end = null;
+            $run_text = false;
+        };
+        $count = count($tokens);
+        for ($index = 0; $index < $count; $index++) {
+            $token = $tokens[$index];
+            if ($token === '') {
+                continue;
+            }
+            $info = self::is_tag($token) ? self::tag_info($token) : null;
+            if ($info && in_array($info['name'], self::CONTAINERS, true) && !$info['self_closing']) {
+                $end_run();
+                if (!$info['closing']) {
+                    if ($container_depth === 0) {
+                        $block_start = $index;
+                    }
+                    $container_depth++;
+                    continue;
+                }
+                $container_depth = max(0, $container_depth - 1);
+                if ($container_depth === 0 && $block_start !== null) {
+                    $blocks[] = array($block_start, $index);
+                    $block_start = null;
+                }
+                continue;
+            }
+            if ($container_depth > 0) {
+                continue;
+            }
+            if (!self::is_tag($token)) {
+                if ($depth > 0 || self::is_blank_line($token)) {
+                    $end_run();
+                    continue;
+                }
+                if ($run_start === null) {
+                    $run_start = $index;
+                }
+                $run_end = $index;
+                $run_text = $run_text || trim($token) !== '';
+                continue;
+            }
+            $inline = $info && in_array($info['name'], array_merge(self::INLINE, self::INLINE_VOID, self::RUN), true);
+            if ($inline && $depth === 0) {
+                if ($run_start === null) {
+                    $run_start = $index;
+                }
+                $run_end = $index;
+                continue;
+            }
+            if ($inline) {
+                continue;
+            }
+            // Any other tag, or a comment, ends the run; an element that opens and closes moves the depth.
+            $end_run();
+            if ($info && !in_array($info['name'], self::VOID, true) && !$info['self_closing']) {
+                $depth = $info['closing'] ? max(0, $depth - 1) : $depth + 1;
+            }
+        }
+        $end_run();
+        return $blocks;
     }
 
     // The first words of the block that can take the link get it: the match runs on the block's text

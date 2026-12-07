@@ -82,6 +82,9 @@ Yes. All communication is encrypted via HTTPS, API keys are stored securely in y
 
 == Changelog ==
 
+= 1.16.0 =
+* Tamiro places a link in the paragraphs the classic editor writes without tags: a text of the content's first level, between two blank lines, a heading or a list, is a paragraph as WordPress shows it. Before, only a paragraph or a list item with its tags could take a link, and a link proposed in an article of the classic editor was refused. A text inside another element (a box, a table, a quote) stays out of reach, and the content is still written back unchanged around the link.
+
 = 1.15.0 =
 * Tamiro replaces a dead link, or a link to a redirect, outside the articles' content too (`POST /wp-json/kaigen/v1/links/repoint`): a custom menu item's address, the links of a block navigation, of a template part or a synced pattern saved in the database, and of block, text and HTML widgets. Only the address changes, its fragment kept; nothing else of the menu, the template or the widget moves, and no content is created. A menu's caches are told through the usual menu save hook. A WordPress user (application password mode) needs the right to edit the theme options. A theme's own files and a page builder's headers stay out of reach.
 * The site structure says which redirect manager is active (Yoast Premium, SEOPress PRO, Rank Math's redirections, Redirection), read only: Tamiro tells the team where to create a redirect.
