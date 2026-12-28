@@ -129,6 +129,12 @@ class Kaigen_Update {
             return $persist_error;
         }
 
+        // A title, a description, a schema or any meta changes what the page serves without saving the post, whose
+        // save is what the page caches listen to: they are told of this page, once everything is written (1.17.1).
+        if (array_diff_key($data['changes'], array('post' => true)) !== array()) {
+            $this->purge_page_cache($post_id);
+        }
+
         $updated = $content->build_wordpress_document_v2($post_id, $project_id, $platform_id, $site_url);
         $this->log_update($post_id, $data['changes']);
 
@@ -605,6 +611,50 @@ class Kaigen_Update {
         }
 
         return $post_id;
+    }
+
+    /**
+     * Tell the page caches that one page changed (1.17.1, ADR 0287): this page alone, never the whole site. Never
+     * through wp_update_post, which would filter the content, add a revision and move the modification date.
+     */
+    private function purge_page_cache($post_id) {
+        // The object cache, and the page caches that listen to it (WP Rocket, WP Super Cache, some hosts).
+        clean_post_cache($post_id);
+
+        // The caches keep public pages only.
+        $permalink = get_post_status($post_id) === 'publish' ? get_permalink($post_id) : false;
+        if (!$permalink) {
+            return;
+        }
+
+        // The texts are written by now: a cache plugin that fails is logged, never told as a refused write.
+        try {
+            // Faaaster (Nginx and Cloudflare) and Nginx Helper.
+            if (isset($GLOBALS['nginx_purger']) && is_object($GLOBALS['nginx_purger']) && method_exists($GLOBALS['nginx_purger'], 'purge_post')) {
+                $GLOBALS['nginx_purger']->purge_post($post_id);
+            }
+            if (function_exists('rocket_clean_post')) {
+                rocket_clean_post($post_id);
+            }
+            if (defined('LSCWP_V') || has_action('litespeed_purge_post')) {
+                do_action('litespeed_purge_post', $post_id);
+            }
+            if (function_exists('w3tc_flush_post')) {
+                w3tc_flush_post($post_id);
+            }
+            if (function_exists('wp_cache_post_change')) {
+                wp_cache_post_change($post_id);
+            }
+            if (function_exists('wpfc_clear_post_cache_by_id')) {
+                wpfc_clear_post_cache_by_id($post_id);
+            }
+            // SiteGround purges an address with all that is under it: the home page's would empty the whole site.
+            if (function_exists('sg_cachepress_purge_cache') && untrailingslashit($permalink) !== untrailingslashit(home_url())) {
+                sg_cachepress_purge_cache($permalink);
+            }
+        } catch (Throwable $error) {
+            error_log('[Tamiro connector] Page cache purge failed: post_id=' . $post_id . ', error=' . $error->getMessage());
+        }
     }
 
     /**

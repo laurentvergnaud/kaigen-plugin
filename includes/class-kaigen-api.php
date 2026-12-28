@@ -60,7 +60,8 @@ class Kaigen_API {
             return new WP_Error(
                 'api_error',
                 isset($body['error']) ? $body['error'] : __('API request failed', 'kaigen-connector'),
-                array('status' => $code)
+                // Tamiro's code of the refusal, when it gives one (1.17.0: `key_held_by_another_site`, ADR 0266).
+                array('status' => $code, 'code' => isset($body['code']) && is_string($body['code']) ? $body['code'] : null)
             );
         }
 
@@ -90,8 +91,9 @@ class Kaigen_API {
      * project and the instance to relay to.
      */
     public function get_measure_config() {
+        // The address the settings hold (1.17.0): Tamiro refuses a copy of the site by it (ADR 0266).
         return $this->request('api/wordpress/umami-config', 'POST', array(
-            'wpUrl' => home_url()
+            'wpUrl' => Kaigen_Tracker::site_address()
         ));
     }
 
@@ -101,7 +103,7 @@ class Kaigen_API {
      */
     public function report_goal_matches($matches) {
         return $this->request('api/wordpress/umami-goals', 'POST', array(
-            'wpUrl' => home_url(),
+            'wpUrl' => Kaigen_Tracker::site_address(),
             'matches' => is_array($matches) ? array_values($matches) : array(),
         ));
     }

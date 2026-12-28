@@ -12,6 +12,9 @@
  * every hour, printed for `public/js/kaigen-goals.js`, and what that script finds on a page is
  * told back to Tamiro. Since 1.6.2 the tracker is written as a file under uploads, served by the
  * web server without PHP; the REST route only stands in when the file cannot be written.
+ * Since 1.17.0 (ADR 0266) the configuration keeps the address Tamiro gave it to: a copy of the site (a
+ * branch, a staging), which keeps the settings of the site it was copied from, asks again and is refused,
+ * so that its visits never count as the site's.
  */
 
 if (!defined('ABSPATH')) {
@@ -45,6 +48,7 @@ class Kaigen_Tracker
     const SCRIPT_FILE_NAME = 'm.js';
     const GOALS_REPORT_LOCK = 'kaigen_goals_report_lock';
     const GOALS_REPORT_MIN_SECONDS = 10 * MINUTE_IN_SECONDS;
+    const KEY_HELD_BY_ANOTHER_SITE = 'key_held_by_another_site';
 
     public static function get_instance()
     {
@@ -274,22 +278,95 @@ class Kaigen_Tracker
         $website_id = isset($settings['umami_website_id']) ? sanitize_text_field($settings['umami_website_id']) : '';
         $base_url = isset($settings['umami_base_url']) ? esc_url_raw($settings['umami_base_url']) : '';
         if (!empty($website_id) && !empty($base_url)) {
-            return array('website_id' => $website_id, 'base_url' => untrailingslashit($base_url));
+            $state = self::config_site_state($settings, self::site_address());
+            if ($state === 'confirmed') {
+                return array('website_id' => $website_id, 'base_url' => untrailingslashit($base_url));
+            }
+            if ($state === 'other_site') {
+                // A copy of the site: what it kept is the measure of the site it was copied from.
+                // Asked at once, with its own count of tries.
+                $settings = self::without_measure_config($settings);
+                unset($settings['umami_config_attempted_at'], $settings['umami_config_retry_count']);
+                update_option('kaigen_settings', $settings);
+                delete_transient(self::SCRIPT_TRANSIENT);
+            }
+            // Kept before 1.17.0: asked again for this address, measured meanwhile with what it holds.
         }
 
         return $this->load_measure_config($settings);
     }
 
     /**
+     * What the measurement configuration kept in the settings is worth at this address (1.17.0, ADR
+     * 0266): `confirmed` when Tamiro gave it to this address, `unconfirmed` when it was kept before
+     * 1.17.0, `other_site` when it was given to another address, a copy of the site.
+     */
+    public static function config_site_state($settings, $home_url)
+    {
+        $given_to = isset($settings['umami_config_site']) && is_string($settings['umami_config_site']) ? $settings['umami_config_site'] : '';
+        if ($given_to === '') {
+            return 'unconfirmed';
+        }
+
+        return self::same_site($given_to, $home_url) ? 'confirmed' : 'other_site';
+    }
+
+    /**
+     * Two addresses of one site: the same host give or take `www.`, the same port; the scheme and the
+     * path may differ (https, a language path). Tamiro reads them the same way (`sameWordPressSite`).
+     */
+    public static function same_site($a, $b)
+    {
+        $key = function ($url) {
+            $parts = parse_url(trim((string) $url));
+            if (!is_array($parts) || empty($parts['host'])) {
+                return null;
+            }
+            $host = preg_replace('/^www\./', '', strtolower($parts['host']));
+            $port = isset($parts['port']) ? (string) $parts['port'] : '';
+            return $host . '|' . $port;
+        };
+        $left = $key($a);
+
+        return $left !== null && $left === $key($b);
+    }
+
+    /**
+     * The site's address as its settings hold it, never filtered by a language plugin, which changes
+     * `home_url()` on a page (1.17.0).
+     */
+    public static function site_address()
+    {
+        return untrailingslashit((string) get_option('home'));
+    }
+
+    private static function without_measure_config($settings)
+    {
+        unset($settings['umami_website_id'], $settings['umami_base_url'], $settings['umami_config_site']);
+
+        return $settings;
+    }
+
+    /**
      * Ask Tamiro for the measurement configuration; a failure is retried a few times, ten minutes
-     * apart, then left alone until the settings change.
+     * apart, then left alone until the settings change. Since 1.17.0 the configuration keeps the
+     * address it was given to, and a copy of the site Tamiro refuses drops what it kept.
      */
     private function load_measure_config($settings)
     {
-        if (!$this->should_retry_config($settings)) {
+        if ($this->should_retry_config($settings)) {
+            $settings = $this->ask_measure_config($settings);
+        }
+
+        if (empty($settings['umami_website_id']) || empty($settings['umami_base_url'])) {
             return null;
         }
 
+        return array('website_id' => $settings['umami_website_id'], 'base_url' => untrailingslashit($settings['umami_base_url']));
+    }
+
+    private function ask_measure_config($settings)
+    {
         $api = Kaigen_API::get_instance();
         $response = $api->get_measure_config();
 
@@ -298,11 +375,18 @@ class Kaigen_Tracker
         if (!is_wp_error($response) && !empty($response['websiteId']) && is_string($response['websiteId']) && !empty($response['baseUrl']) && is_string($response['baseUrl'])) {
             $settings['umami_website_id'] = sanitize_text_field($response['websiteId']);
             $settings['umami_base_url'] = esc_url_raw($response['baseUrl']);
+            $settings['umami_config_site'] = self::site_address();
             unset($settings['umami_config_error']);
             unset($settings['umami_config_attempted_at']);
             unset($settings['umami_config_retry_count']);
             delete_transient(self::SCRIPT_TRANSIENT);
         } elseif (is_wp_error($response)) {
+            $data = $response->get_error_data();
+            if (is_array($data) && isset($data['code']) && $data['code'] === self::KEY_HELD_BY_ANOTHER_SITE) {
+                // Tamiro says the key is another site's: this one is a copy, and measures nothing.
+                $settings = self::without_measure_config($settings);
+                delete_transient(self::SCRIPT_TRANSIENT);
+            }
             $settings['umami_config_error'] = $response->get_error_message();
             $settings['umami_config_retry_count'] = $this->config_retry_count($settings) + 1;
         } else {
@@ -312,11 +396,7 @@ class Kaigen_Tracker
 
         update_option('kaigen_settings', $settings);
 
-        if (empty($settings['umami_website_id']) || empty($settings['umami_base_url'])) {
-            return null;
-        }
-
-        return array('website_id' => $settings['umami_website_id'], 'base_url' => untrailingslashit($settings['umami_base_url']));
+        return $settings;
     }
 
     private function should_retry_config($settings)

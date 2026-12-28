@@ -82,6 +82,12 @@ Yes. All communication is encrypted via HTTPS, API keys are stored securely in y
 
 == Changelog ==
 
+= 1.17.1 =
+* Fix: a title, a description, structured data or another field Tamiro writes shows on the site right away. They are kept apart from the post, whose save is what the page caches listen to, so a cached page kept its former title until it expired. The plugin now tells the caches of that page alone, never of the whole site: Faaaster and Nginx Helper, WP Rocket, LiteSpeed Cache, W3 Total Cache, WP Super Cache, WP Fastest Cache and SiteGround Optimizer (its home page left out: SiteGround would empty the whole site). The post is not saved again: no revision, no new modification date.
+
+= 1.17.0 =
+* A copy of the site (a branch, a staging) no longer measures its visits for the site it was copied from. The audience measurement keeps the address Tamiro gave it to; at another address it is dropped and asked again, and Tamiro refuses a copy that uses the site's key. A copy needs a key of its own, in another Tamiro project.
+
 = 1.16.0 =
 * Tamiro places a link in the paragraphs the classic editor writes without tags: a text of the content's first level, between two blank lines, a heading or a list, is a paragraph as WordPress shows it. Before, only a paragraph or a list item with its tags could take a link, and a link proposed in an article of the classic editor was refused. A text inside another element (a box, a table, a quote) stays out of reach, and the content is still written back unchanged around the link.
 
