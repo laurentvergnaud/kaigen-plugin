@@ -82,6 +82,17 @@ Yes. All communication is encrypted via HTTPS, API keys are stored securely in y
 
 == Changelog ==
 
+= 1.17.3 =
+* Fix: a page put in the trash leaves Tamiro. WordPress saves the page once more after putting it there, and that save took the place of its removal among the changes to send: the page stayed known as online. Restored, it is sent again.
+* Fix: the empty post WordPress creates when someone opens « Add » is no longer sent. It is at its first save, as a draft or published.
+* Fix: a change made while the plugin is sending the previous ones is no longer lost.
+* Fix: the content list gives a post's content whole. It stopped at « Read more » and at the first page break.
+* Fix: the text of a post under a password is no longer sent to Tamiro.
+* Fix: titles, excerpts and the structured data of a post are given as they are read, no longer with their punctuation in HTML codes (`&rsquo;`, `&#8211;`), nor with the « Private: » WordPress adds to a title.
+
+= 1.17.2 =
+* The main image of an article can arrive with a caption: it is kept as the image's legend in the media library. Whether visitors read it is the theme's choice.
+
 = 1.17.1 =
 * Fix: a title, a description, structured data or another field Tamiro writes shows on the site right away. They are kept apart from the post, whose save is what the page caches listen to, so a cached page kept its former title until it expired. The plugin now tells the caches of that page alone, never of the whole site: Faaaster and Nginx Helper, WP Rocket, LiteSpeed Cache, W3 Total Cache, WP Super Cache, WP Fastest Cache and SiteGround Optimizer (its home page left out: SiteGround would empty the whole site). The post is not saved again: no revision, no new modification date.
 

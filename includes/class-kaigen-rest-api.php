@@ -452,8 +452,8 @@ class Kaigen_REST_API
 
                 $post_item = array(
                     'id' => $post_id,
-                    'title' => get_the_title(),
-                    'content' => get_the_content(),
+                    'title' => Kaigen_Content::plain_title($post_id),
+                    'content' => Kaigen_Content::whole_content($post_id),
                     'excerpt' => $content->get_smart_excerpt_public($post_id),
                     'url' => get_permalink(),
                     'postType' => get_post_type(),
@@ -674,12 +674,25 @@ class Kaigen_REST_API
         $alt = isset($data['alt']) ? sanitize_text_field(wp_unslash($data['alt'])) : '';
         $title = isset($data['title']) ? sanitize_text_field(wp_unslash($data['title'])) : '';
 
-        $result = $this->import_remote_media_asset($source_url, $filename, $alt, $title);
+        $caption = isset($data['caption']) ? sanitize_text_field(wp_unslash($data['caption'])) : '';
+
+        $result = $this->import_remote_media_asset($source_url, $filename, $alt, $title, $caption);
         if (is_wp_error($result)) {
             return $result;
         }
 
         return rest_ensure_response($result);
+    }
+
+    // The title and the legend of an image, as the media library holds them (the legend is the attachment's excerpt).
+    private function write_media_texts($attachment_id, $title, $caption)
+    {
+        $texts = array_filter(array('post_title' => $title, 'post_excerpt' => $caption), function ($text) {
+            return $text !== '';
+        });
+        if ($texts) {
+            wp_update_post(wp_slash(array('ID' => $attachment_id) + $texts));
+        }
     }
 
     private function find_existing_imported_media($source_url)
@@ -786,19 +799,14 @@ class Kaigen_REST_API
         );
     }
 
-    private function import_remote_media_asset($source_url, $filename = '', $alt = '', $title = '')
+    private function import_remote_media_asset($source_url, $filename = '', $alt = '', $title = '', $caption = '')
     {
         $existing_attachment_id = $this->find_existing_imported_media($source_url);
         if ($existing_attachment_id > 0) {
             if ($alt !== '') {
                 update_post_meta($existing_attachment_id, '_wp_attachment_image_alt', $alt);
             }
-            if ($title !== '') {
-                wp_update_post(array(
-                    'ID' => $existing_attachment_id,
-                    'post_title' => $title,
-                ));
-            }
+            $this->write_media_texts($existing_attachment_id, $title, $caption);
 
             return $this->build_media_import_response($existing_attachment_id, $source_url);
         }
@@ -854,12 +862,7 @@ class Kaigen_REST_API
             update_post_meta($attachment_id, '_wp_attachment_image_alt', $alt);
         }
 
-        if ($title !== '') {
-            wp_update_post(array(
-                'ID' => intval($attachment_id),
-                'post_title' => $title,
-            ));
-        }
+        $this->write_media_texts(intval($attachment_id), $title, $caption);
 
         return $this->build_media_import_response($attachment_id, $source_url);
     }

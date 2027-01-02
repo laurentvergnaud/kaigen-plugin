@@ -76,7 +76,7 @@ class Kaigen_Sync_Events
             return;
         }
 
-        $this->enqueue_upsert_event($post_id);
+        $this->enqueue_event($post_id, $post->post_status);
     }
 
     public function handle_transition_post_status($new_status, $old_status, $post)
@@ -89,22 +89,37 @@ class Kaigen_Sync_Events
             return;
         }
 
-        if ($new_status === 'trash') {
-            $this->enqueue_delete_event($post->ID);
-            return;
-        }
-
-        $this->enqueue_upsert_event($post->ID);
+        $this->enqueue_event($post->ID, $new_status);
     }
 
     public function handle_before_delete_post($post_id)
     {
         $post = get_post($post_id);
-        if (!$this->should_track_post($post_id, $post)) {
+        // Never sent, an empty post that WordPress clears after a week has nothing to take back.
+        if (!$this->should_track_post($post_id, $post) || $post->post_status === 'auto-draft') {
             return;
         }
 
         $this->enqueue_delete_event($post_id);
+    }
+
+    /**
+     * What the post is decides what Tamiro is told. The queue keeps one event a post, and WordPress saves a post once
+     * more after putting it in the trash: that save took the place of its removal, and the page stayed known as
+     * online. The empty post WordPress creates when someone opens « Add » is nobody's content yet.
+     */
+    private function enqueue_event($post_id, $status)
+    {
+        if ($status === 'auto-draft') {
+            return;
+        }
+
+        if ($status === 'trash') {
+            $this->enqueue_delete_event($post_id);
+            return;
+        }
+
+        $this->enqueue_upsert_event($post_id);
     }
 
     private function should_track_post($post_id, $post)
@@ -147,15 +162,18 @@ class Kaigen_Sync_Events
     private function enqueue_delete_event($post_id)
     {
         $queue = $this->get_queue();
-        $event = array(
+        $queue[strval($post_id)] = $this->delete_event($post_id);
+        $this->save_queue($queue);
+    }
+
+    private function delete_event($post_id)
+    {
+        return array(
             'eventId' => uniqid('wp-delete-' . $post_id . '-', true),
             'eventType' => 'delete',
             'wpPostId' => intval($post_id),
             'deletedAt' => gmdate('c'),
         );
-
-        $queue[strval($post_id)] = $event;
-        $this->save_queue($queue);
     }
 
     public function flush_sync_events()
@@ -177,13 +195,16 @@ class Kaigen_Sync_Events
         $content = Kaigen_Content::get_instance();
 
         $events = array_values($queue);
-        $remaining = $queue;
+        // The events done with, by post: the id each had in the queue.
+        $done = array();
 
         for ($offset = 0; $offset < count($events); $offset += $this->batch_size) {
             $batch = array_slice($events, $offset, $this->batch_size);
             $batch_payload = array();
+            $batch_ids = array();
 
             foreach ($batch as $event) {
+                $queued_id = isset($event['eventId']) ? $event['eventId'] : '';
                 $event_type = isset($event['eventType']) ? $event['eventType'] : 'upsert';
                 $post_id = isset($event['wpPostId']) ? intval($event['wpPostId']) : 0;
 
@@ -191,15 +212,27 @@ class Kaigen_Sync_Events
                     continue;
                 }
 
+                // The queue of an earlier version may hold either, and a post may have changed since it was queued.
+                $status = $event_type === 'upsert' ? get_post_status($post_id) : false;
+                if ($status === 'auto-draft') {
+                    $done[strval($post_id)] = $queued_id;
+                    continue;
+                }
+                if ($status === 'trash') {
+                    $event_type = 'delete';
+                    $event = $this->delete_event($post_id);
+                }
+
                 if ($event_type === 'upsert') {
                     $document = $content->build_wordpress_document_v2($post_id, strval($project_id), null, home_url());
                     if (!$document) {
                         continue;
                     }
-                    $event['documentV2'] = $document;
+                    $event['documentV2'] = Kaigen_Content::without_protected_text($document);
                 }
 
                 $batch_payload[] = $event;
+                $batch_ids[strval($post_id)] = $queued_id;
             }
 
             if (empty($batch_payload)) {
@@ -212,15 +245,31 @@ class Kaigen_Sync_Events
                 continue;
             }
 
-            foreach ($batch_payload as $event) {
-                $key = strval(isset($event['wpPostId']) ? intval($event['wpPostId']) : '');
-                if (isset($remaining[$key])) {
-                    unset($remaining[$key]);
-                }
-            }
+            $done = $batch_ids + $done;
         }
 
-        $this->save_queue($remaining);
+        $this->leave_queue($done);
+    }
+
+    /**
+     * Takes the events done with out of the queue as it is now: writing back the queue read at the start lost what was
+     * queued while the batches were sent, a post put in the trash among them. An event replaced since stays.
+     */
+    private function leave_queue($done)
+    {
+        if (empty($done)) {
+            return;
+        }
+
+        // Another request wrote the option: this one still holds it as it was.
+        wp_cache_delete($this->queue_option_key, 'options');
+        $queue = $this->get_queue();
+        foreach ($done as $key => $event_id) {
+            if (isset($queue[$key]) && (isset($queue[$key]['eventId']) ? $queue[$key]['eventId'] : '') === $event_id) {
+                unset($queue[$key]);
+            }
+        }
+        $this->save_queue($queue);
     }
 
     private function send_batch_with_retry($api, $project_id, $batch)

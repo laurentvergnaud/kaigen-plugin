@@ -314,15 +314,23 @@ class Kaigen_Schema {
         return null;
     }
 
+    /**
+     * A text of the post as the graph gives it, its HTML codes read, `<` excepted: Yoast and Rank Math print the graph in
+     * a script without escaping it, and a `&lt;/script&gt;` of a title would close it.
+     */
+    private function graph_text($html) {
+        return str_replace('<', '&lt;', Kaigen_Content::plain_text($html));
+    }
+
     private function post_field($post, $field) {
         switch ($field) {
             case 'title':
-                return wp_strip_all_tags(get_the_title($post));
+                return $this->graph_text($post->post_title);
             case 'excerpt':
                 $excerpt = has_excerpt($post) ? $post->post_excerpt : wp_trim_words(wp_strip_all_tags(strip_shortcodes($post->post_content)), 40, '…');
-                return trim(wp_strip_all_tags($excerpt));
+                return $this->graph_text($excerpt);
             case 'content_text':
-                return trim(wp_strip_all_tags(strip_shortcodes(apply_filters('the_content', $post->post_content))));
+                return $this->graph_text(strip_shortcodes(apply_filters('the_content', $post->post_content)));
             case 'date':
                 return get_post_time('c', true, $post);
             case 'modified':
@@ -572,7 +580,7 @@ class Kaigen_Schema {
                 }
             }
             $samples[] = array(
-                'id' => $post->ID, 'url' => get_permalink($post), 'title' => wp_strip_all_tags(get_the_title($post)),
+                'id' => $post->ID, 'url' => get_permalink($post), 'title' => Kaigen_Content::plain_title($post),
                 'excerpt' => $this->post_field($post, 'excerpt'), 'date' => $this->post_field($post, 'date'), 'modified' => $this->post_field($post, 'modified'),
                 'author' => $this->post_field($post, 'author_name'), 'image' => $this->post_field($post, 'image'),
                 'meta' => $meta, 'acf' => $acf, 'terms' => $terms,

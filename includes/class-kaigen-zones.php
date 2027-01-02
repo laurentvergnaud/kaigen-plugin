@@ -115,7 +115,7 @@ class Kaigen_Zones {
         return array(
             'post_id' => $post->ID,
             'url' => get_permalink($post),
-            'title' => get_the_title($post),
+            'title' => Kaigen_Content::plain_title($post),
             'editor' => $editor,
             'writable' => $reason === null,
             'reason' => $reason,

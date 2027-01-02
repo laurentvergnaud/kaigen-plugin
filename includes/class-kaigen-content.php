@@ -257,8 +257,8 @@ class Kaigen_Content
 
                 $posts[] = array(
                     'id' => $post_id,
-                    'title' => get_the_title(),
-                    'content' => get_the_content(),
+                    'title' => self::plain_title($post_id),
+                    'content' => self::whole_content($post_id),
                     'excerpt' => $this->get_smart_excerpt($post_id),
                     'url' => get_permalink(),
                     'postType' => get_post_type(),
@@ -278,6 +278,64 @@ class Kaigen_Content
     }
 
     /**
+     * A text as it is read, without tags nor HTML codes. WordPress keeps part of a title's punctuation in codes
+     * (`&amp;`) and get_the_title() puts the rest in codes too (`&#8217;`), which only a page's HTML reads.
+     */
+    public static function plain_text($html)
+    {
+        return trim(html_entity_decode(wp_strip_all_tags(strval($html)), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+    }
+
+    /**
+     * A post's title as it was written, without the « Private: » and « Protected: » WordPress adds when it shows one.
+     */
+    public static function plain_title($post)
+    {
+        $post = get_post($post);
+        return $post ? self::plain_text($post->post_title) : '';
+    }
+
+    /**
+     * A post's content as it was written, whole: get_the_content() stops at « Read more » and at the first page break.
+     * A post under a password gives none, as on the site.
+     */
+    public static function whole_content($post)
+    {
+        $post = get_post($post);
+        return $post && strval($post->post_password) === '' ? strval($post->post_content) : '';
+    }
+
+    /**
+     * A post's document as Tamiro may keep it: without the text a password protects.
+     */
+    public static function without_protected_text($document)
+    {
+        $post = get_post($document['post']['id']);
+        if ($post && strval($post->post_password) !== '') {
+            $document['post']['content'] = '';
+            $document['post']['excerpt'] = '';
+        }
+        return $document;
+    }
+
+    /**
+     * A content without the tags of the site's shortcodes, what they enclose kept: strip_shortcodes() removes both, and
+     * a page builder encloses a whole page.
+     */
+    private static function without_shortcode_tags($content)
+    {
+        global $shortcode_tags;
+        if (empty($shortcode_tags) || !is_array($shortcode_tags)) {
+            return $content;
+        }
+        $names = implode('|', array_map(function ($name) {
+            return preg_quote($name, '/');
+        }, array_keys($shortcode_tags)));
+        $kept = preg_replace('/\[\/?(?:' . $names . ')(?=[\s\/\]])[^\]]*\]/', ' ', $content);
+        return $kept === null ? $content : $kept;
+    }
+
+    /**
      * Get smart excerpt (use excerpt if available, otherwise truncate content)
      * Public wrapper for use in other classes
      */
@@ -291,15 +349,14 @@ class Kaigen_Content
      */
     private function get_smart_excerpt($post_id)
     {
-        $excerpt = get_the_excerpt($post_id);
-
-        if (empty($excerpt)) {
-            $content = get_post_field('post_content', $post_id);
-            $content = wp_strip_all_tags($content);
-            $excerpt = wp_trim_words($content, 55, '...');
+        $post = get_post($post_id);
+        if (!$post || strval($post->post_password) !== '') {
+            return '';
         }
 
-        return $excerpt;
+        $written = self::plain_text($post->post_excerpt);
+        // Cut before its codes are read: a `&lt;` of the text would be taken for a tag.
+        return $written !== '' ? $written : self::plain_text(wp_trim_words(self::without_shortcode_tags($post->post_content), 55, '…'));
     }
 
     /**
@@ -562,7 +619,7 @@ class Kaigen_Content
                 $query->the_post();
                 $candidates[] = array(
                     'id' => get_the_ID(),
-                    'title' => get_the_title(),
+                    'title' => self::plain_title(get_the_ID()),
                     'url' => get_permalink(),
                     'excerpt' => $this->get_smart_excerpt(get_the_ID()),
                     'postType' => get_post_type()
